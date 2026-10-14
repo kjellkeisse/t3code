@@ -29,6 +29,7 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
@@ -83,7 +84,13 @@ import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
-import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
+import {
+  NO_WORKING_TREE_TOTALS_ATOM,
+  vcsBranchRevalidation,
+  vcsEnvironment,
+  vcsStatusRevalidation,
+  workingTreeTotalsAtom,
+} from "../../state/vcs";
 import { useSidebarLinkedIssueState } from "../../state/issues";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
@@ -876,6 +883,43 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     gitStatus.data,
   );
   const checkoutThread = withoutRemovedCheckout(thread, visibleGitStatus, props.project);
+  // The full status (with file counts) only streams while the item is on the card.
+  const changesTarget =
+    leaseLiveStatus &&
+    gitCwd !== null &&
+    !props.layout.hidden.some((token) => token.id === "changes")
+      ? { environmentId: thread.environmentId, cwd: gitCwd }
+      : null;
+  const workingTree = useAtomValue(
+    changesTarget === null
+      ? NO_WORKING_TREE_TOTALS_ATOM
+      : workingTreeTotalsAtom(
+          vcsEnvironment.status({
+            environmentId: changesTarget.environmentId,
+            input: { cwd: changesTarget.cwd, includeRemote: false },
+          }),
+        ),
+  );
+  useAtomMount(vcsStatusRevalidation(changesTarget));
+  const changesBadge = workingTree ? (
+    <SharedTooltipTrigger
+      render={<span className="shrink-0 font-mono text-xs" />}
+      side="top"
+      label={gt`${plural(
+        { count: workingTree.files },
+        {
+          one: part`${{ count: workingTree.files }} changed file`,
+          other: part`${{ count: workingTree.files }} changed files`,
+        },
+      )}`}
+    >
+      <span className="text-muted-foreground/60">{workingTree.files}</span>{" "}
+      <span className="text-diff-addition-foreground">
+        +{formatDiffCount(workingTree.insertions)}
+      </span>{" "}
+      <span className="text-diff-deletion">-{formatDiffCount(workingTree.deletions)}</span>
+    </SharedTooltipTrigger>
+  ) : null;
   const pr = linkedPullRequestStatus?.pr ?? null;
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const currentLinkedPr = supportsMultiplePullRequests
@@ -1587,6 +1631,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
       case "subagents":
         return subagentsBadge;
+      case "changes":
+        return changesBadge;
       case "pullRequest":
         return prBadge;
       case "issues":

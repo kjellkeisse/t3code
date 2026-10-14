@@ -23,6 +23,20 @@ export const chatGitStatusAtom = Atom.family((status: ReturnType<typeof vcsEnvir
 );
 export const NO_CHAT_GIT_STATUS_ATOM: ReturnType<typeof chatGitStatusAtom> = Atom.make(null);
 
+/** Only the uncommitted totals a sidebar row shows, so unrelated status changes don't re-render it. */
+export const workingTreeTotalsAtom = Atom.family(
+  (status: ReturnType<typeof vcsEnvironment.status>) =>
+    Atom.map(status, (result) => {
+      const data = AsyncResult.getOrElse(result, () => null);
+      if (!data?.isRepo || !data.hasWorkingTreeChanges) return null;
+      const { files, insertions, deletions } = data.workingTree;
+      if (files.length === 0) return null;
+      return { files: files.length, insertions, deletions };
+    }).pipe(Atom.withEquality(Equal.equals)),
+);
+export const NO_WORKING_TREE_TOTALS_ATOM: ReturnType<typeof workingTreeTotalsAtom> =
+  Atom.make(null);
+
 /**
  * Refreshes a checkout's status when the user comes back to the window, where
  * edits made in another app or terminal may be waiting.
