@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
@@ -2270,6 +2270,69 @@ function OpenCommandPaletteDialog(props: {
     closeProjectView();
   };
 
+  // Adds every given folder as a project without opening threads, so a whole
+  // directory of checkouts (e.g. ~/Projects) can be added in one step.
+  const handleAddAllProjects = async (
+    environmentId: EnvironmentId,
+    workspaceRoots: ReadonlyArray<string>,
+  ) => {
+    const environment = environments.find((candidate) => candidate.environmentId === environmentId);
+    if (
+      !canCreateProjectInEnvironment(environment?.connection.phase) ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    ) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Cannot add projects`,
+          description: environment
+            ? gt`${{ environment: environment.label }} cannot add projects.`
+            : gt`The selected environment cannot add projects.`,
+        }),
+      );
+      return;
+    }
+    setOpen(false);
+    const failed: string[] = [];
+    for (const workspaceRoot of workspaceRoots) {
+      const result = await createProject({
+        environmentId,
+        input: {
+          projectId: newProjectId(),
+          title: inferProjectTitleFromPath(workspaceRoot),
+          workspaceRoot,
+          createWorkspaceRootIfMissing: false,
+          defaultModelSelection: null,
+        },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        failed.push(inferProjectTitleFromPath(workspaceRoot));
+      }
+    }
+    const added = workspaceRoots.length - failed.length;
+    const total = workspaceRoots.length;
+    toastManager.add(
+      stackedThreadToast(
+        failed.length === 0
+          ? {
+              type: "success",
+              title: gt`${plural(
+                { count: added },
+                {
+                  one: part`Added ${{ count: added }} project`,
+                  other: part`Added ${{ count: added }} projects`,
+                },
+              )}`,
+            }
+          : {
+              type: "error",
+              title: gt`Added ${{ added }} of ${{ total }} projects`,
+              description: gt`Failed: ${{ names: failed.join(", ") }}`,
+            },
+      ),
+    );
+  };
+
   const submitBrowseFolder = async (rawCwd: string, closeProjectView?: () => void) => {
     if (!browseEnvironmentId) return;
     if (workspaceFolder !== null) {
@@ -2660,6 +2723,45 @@ function OpenCommandPaletteDialog(props: {
     },
     messages,
   );
+  // Offered while viewing a directory itself (no partial name typed): one
+  // action that adds every visible, not-yet-added subfolder as a project.
+  const addAllBrowseCandidates =
+    browseEnvironmentId !== null &&
+    browseResult !== undefined &&
+    browsePath.filterQuery.length === 0 &&
+    addProjectCloneFlow === null &&
+    workspaceFolder === null
+      ? visibleBrowseEntries
+          .filter((entry) => !entry.name.startsWith("."))
+          .filter(
+            (entry) =>
+              !findProjectByPath(
+                projects.filter((project) => project.environmentId === browseEnvironmentId),
+                entry.fullPath,
+              ),
+          )
+          .map((entry) => entry.fullPath)
+      : [];
+  const addAllBrowseGroup: CommandPaletteView["groups"][number] | null =
+    addAllBrowseCandidates.length < 2 || browseEnvironmentId === null || !canCreateProject
+      ? null
+      : {
+          value: "add-all",
+          label: gt`Bulk`,
+          items: [
+            {
+              kind: "action",
+              value: "browse:add-all",
+              searchTerms: [query],
+              title: gt`Add all ${{ count: addAllBrowseCandidates.length }} folders as projects`,
+              description: browseResult?.parentPath ?? "",
+              icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
+              run: async () => {
+                await handleAddAllProjects(browseEnvironmentId, addAllBrowseCandidates);
+              },
+            },
+          ],
+        };
   const cloneDestinationBrowseGroups = browseGroups.map((group) =>
     group.value === "directories" ? { ...group, label: gt`Select where to clone` } : group,
   );
@@ -2805,7 +2907,12 @@ function OpenCommandPaletteDialog(props: {
   } else if (addProjectCloneFlow?.step === "confirm") {
     displayedGroups = relativePathNeedsActiveProject ? [] : cloneDestinationBrowseGroups;
   } else if (isBrowsing || workspaceFolder !== null) {
-    displayedGroups = isBrowsing && !relativePathNeedsActiveProject ? browseGroups : [];
+    displayedGroups =
+      isBrowsing && !relativePathNeedsActiveProject
+        ? addAllBrowseGroup
+          ? [addAllBrowseGroup, ...browseGroups]
+          : browseGroups
+        : [];
   }
   const resultRows = buildCommandPaletteRows(displayedGroups);
   const autoHighlightsFirstRow =
